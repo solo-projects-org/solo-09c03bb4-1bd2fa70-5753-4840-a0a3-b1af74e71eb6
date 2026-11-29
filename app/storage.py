@@ -47,13 +47,43 @@ CREATE TABLE IF NOT EXISTS segments (
     confirmed INTEGER NOT NULL DEFAULT 0,
     confirmed_at TEXT
 );
+
+-- 出题记录：每套题固定保存出题时点的快照信息，改稿/再次出题均不影响旧套题
+CREATE TABLE IF NOT EXISTS quiz_sets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    n1 INTEGER NOT NULL,
+    n2 INTEGER NOT NULL,
+    segment_total INTEGER NOT NULL,
+    segment_confirmed INTEGER NOT NULL,
+    eligible_sources INTEGER NOT NULL,
+    question_count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quiz_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    set_id INTEGER NOT NULL REFERENCES quiz_sets(id),
+    seq INTEGER NOT NULL,
+    source_seg_no INTEGER NOT NULL,
+    source_l1_no INTEGER NOT NULL,
+    source_text TEXT NOT NULL,
+    positive_l2_no INTEGER NOT NULL,
+    positive_text TEXT NOT NULL,
+    distractor_seg_no INTEGER NOT NULL,
+    distractor_l2_no INTEGER NOT NULL,
+    distractor_text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quiz_questions_set ON quiz_questions(set_id, seq);
 """
 
 
 def get_db(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 多 worker 下允许读写并发；忙时等待而非立刻报 locked
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
 
@@ -140,6 +170,8 @@ def confirmed_segments(conn: sqlite3.Connection) -> List[sqlite3.Row]:
 
 
 def reset_all(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM quiz_questions")
+    conn.execute("DELETE FROM quiz_sets")
     conn.execute("DELETE FROM pairs")
     conn.execute("DELETE FROM segments")
     conn.execute(
@@ -147,6 +179,79 @@ def reset_all(conn: sqlite3.Connection) -> None:
         "pairs_text = '', updated_at = datetime('now') WHERE id = 1"
     )
     conn.commit()
+
+
+# ---------------------------------------------------------------- 出题相关
+
+
+def workspace_snapshot(conn: sqlite3.Connection) -> dict:
+    """读取出题时点的整份工作区快照：字幕、对应表、分段确认状态。"""
+    meta = get_meta(conn)
+    lines1 = split_subtitle_text(meta["l1_text"])
+    lines2 = split_subtitle_text(meta["l2_text"])
+    pair_rows = conn.execute(
+        "SELECT l1_no, l2_no FROM pairs ORDER BY l1_no, l2_no"
+    ).fetchall()
+    pairs = [(r["l1_no"], r["l2_no"]) for r in pair_rows]
+    seg_rows = conn.execute(
+        "SELECT seg_no, l1_lo, l1_hi, l2_lo, l2_hi, confirmed "
+        "FROM segments ORDER BY seg_no"
+    ).fetchall()
+    segments = [dict(r) for r in seg_rows]
+    return {"lines1": lines1, "lines2": lines2, "pairs": pairs, "segments": segments}
+
+
+def insert_quiz_set(conn: sqlite3.Connection, snapshot: dict, result) -> int:
+    """在调用方已开启的事务内写入一套题，返回新套题 id（本函数不提交事务）。
+
+    快照的字幕/对应表/确认状态由参数带入：写入的每行题目都内嵌源文、正例、
+    干扰的完整文本与行号，之后工作区被改稿也不影响本套题的页面与 CSV。
+    """
+    cur = conn.execute(
+        "INSERT INTO quiz_sets (n1, n2, segment_total, segment_confirmed, "
+        "eligible_sources, question_count) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            len(snapshot["lines1"]),
+            len(snapshot["lines2"]),
+            result.stats["segment_total"],
+            result.stats["segment_confirmed"],
+            result.stats["eligible_sources"],
+            result.stats["question_count"],
+        ),
+    )
+    set_id = cur.lastrowid
+    conn.executemany(
+        "INSERT INTO quiz_questions (set_id, seq, source_seg_no, source_l1_no, "
+        "source_text, positive_l2_no, positive_text, distractor_seg_no, "
+        "distractor_l2_no, distractor_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                set_id, q.seq, q.source_seg_no, q.source_l1_no, q.source_text,
+                q.positive_l2_no, q.positive_text, q.distractor_seg_no,
+                q.distractor_l2_no, q.distractor_text,
+            )
+            for q in result.questions
+        ],
+    )
+    return set_id
+
+
+def list_quiz_sets(conn: sqlite3.Connection) -> List[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM quiz_sets ORDER BY id DESC"
+    ).fetchall()
+
+
+def get_quiz_set(conn: sqlite3.Connection, set_id: int) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM quiz_sets WHERE id = ?", (set_id,)
+    ).fetchone()
+
+
+def list_quiz_questions(conn: sqlite3.Connection, set_id: int) -> List[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM quiz_questions WHERE set_id = ? ORDER BY seq", (set_id,)
+    ).fetchall()
 
 
 def split_subtitle_text(text: str) -> List[str]:

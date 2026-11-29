@@ -152,7 +152,6 @@ class FlaskFlowTests(unittest.TestCase):
         merged = next(s for s in segs if s["l1_lo"] <= 8 <= s["l1_hi"]
                       and s["l1_lo"] <= 9 <= s["l1_hi"])
         self.assertTrue(merged["l2_lo"] <= 8 and 9 <= merged["l2_hi"])
-
     def test_full_confirm_and_csv_export(self):
         self._import()
         self._pairs("1,1\n2,2\n3,3\n")

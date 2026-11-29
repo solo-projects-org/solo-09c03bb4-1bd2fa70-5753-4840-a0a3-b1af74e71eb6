@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>第 {{ quiz_set.id }} 套检索题 - 双语字幕分段编校台</title>
+  <style>
+    :root { --bd:#d0d7de; --bg:#f6f8fa; --blue:#0969da; --green:#1a7f37; }
+    * { box-sizing: border-box; }
+    body { margin:0; font:14px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; color:#1f2328; }
+    header { background:#24292f; color:#fff; padding:14px 24px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+    header h1 { font-size:18px; margin:0; }
+    header .spacer { flex:1; }
+    main { max-width:1280px; margin:0 auto; padding:20px 24px 60px; }
+    section.card { border:1px solid var(--bd); border-radius:8px; margin-bottom:22px; overflow:hidden; }
+    section.card > h2 { margin:0; padding:10px 16px; background:var(--bg); border-bottom:1px solid var(--bd); font-size:15px; }
+    .card-body { padding:16px; }
+    button, .btn { display:inline-block; border:1px solid var(--bd); background:var(--bg); border-radius:6px; padding:6px 14px; font-size:14px; cursor:pointer; text-decoration:none; color:inherit; }
+    button.primary, .btn.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { border:1px solid var(--bd); padding:6px 10px; text-align:left; vertical-align:top; }
+    th { background:var(--bg); }
+    td.no, th.no { text-align:right; color:#57606a; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .qcard { border:1px solid var(--bd); border-radius:8px; margin-bottom:16px; }
+    .qhead { padding:8px 14px; background:var(--bg); border-bottom:1px solid var(--bd); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    .qbody { padding:12px 14px; display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; }
+    @media (max-width:900px){ .qbody{grid-template-columns:1fr;} }
+    .cell { background:#fff; border:1px solid var(--bd); border-radius:6px; padding:9px 11px; }
+    .cell .k { font-size:12px; color:#57606a; margin-bottom:4px; }
+    .cell .t { white-space:pre-wrap; }
+    .cell.pos { border-color:#2da44e88; background:#f0fdf4; }
+    .cell.dis { border-color:#d4a72c88; background:#fffbe6; }
+    .meta { font-size:13px; color:#57606a; }
+    .muted { color:#57606a; }
+    .flash { border-radius:6px; padding:9px 14px; margin-bottom:10px; border:1px solid; }
+    .flash.error { background:#ffebe9; border-color:#ff818266; color:#cf222e; }
+    .flash.info { background:#ddf4ff; border-color:#54aeff66; color:#0a3069; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>第 {{ quiz_set.id }} 套双语检索题（共 {{ quiz_set.question_count }} 题）</h1>
+  <span class="spacer"></span>
+  <a class="btn" style="color:#fff;border-color:#8b949e" href="{{ url_for('index') }}">返回编校页</a>
+  <a class="btn primary" href="{{ url_for('quiz_csv', set_id=quiz_set.id) }}">下载本套 CSV</a>
+</header>
+
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, msg in messages %}
+      <div class="flash {{ category }}">{{ msg }}</div>
+    {% endfor %}
+  {% endwith %}
+
+  <section class="card">
+    <h2>套题快照信息（生成后固定，不随后续改稿变化）</h2>
+    <div class="card-body meta">
+      生成时间：{{ quiz_set.created_at }} ｜
+      出题时字幕行数：左 {{ quiz_set.n1 }} 行 / 右 {{ quiz_set.n2 }} 行 ｜
+      分段：{{ quiz_set.segment_confirmed }}/{{ quiz_set.segment_total }} 段已确认 ｜
+      合格源行：{{ quiz_set.eligible_sources }} 条，配出 {{ quiz_set.question_count }} 题
+    </div>
+  </section>
+
+  {% for q in questions %}
+  <div class="qcard">
+    <div class="qhead">
+      <strong>第 {{ q.seq }} 题</strong>
+      <span class="meta">源句：左第 {{ q.source_l1_no }} 行（第 {{ q.source_seg_no }} 段）</span>
+      <span class="meta">正例：右第 {{ q.positive_l2_no }} 行</span>
+      <span class="meta">干扰：右第 {{ q.distractor_l2_no }} 行（第 {{ q.distractor_seg_no }} 段）</span>
+    </div>
+    <div class="qbody">
+      <div class="cell">
+        <div class="k">源句 · 左第 {{ q.source_l1_no }} 行</div>
+        <div class="t">{{ q.source_text }}</div>
+      </div>
+      <div class="cell pos">
+        <div class="k">正例译文 · 右第 {{ q.positive_l2_no }} 行（直接对应）</div>
+        <div class="t">{{ q.positive_text }}</div>
+      </div>
+      <div class="cell dis">
+        <div class="k">干扰译文 · 右第 {{ q.distractor_l2_no }} 行（相邻已确认段）</div>
+        <div class="t">{{ q.distractor_text }}</div>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">本套题没有题目。</p>
+  {% endfor %}
+
+  <section class="card">
+    <h2>历史套题（旧套题页面与 CSV 始终可下载）</h2>
+    <div class="card-body">
+      <table>
+        <thead>
+          <tr><th class="no">套题</th><th class="no">题数</th><th class="no">已确认段</th><th>生成时间</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          {% for qs in quiz_sets %}
+          <tr>
+            <td class="no">第 {{ qs.id }} 套{% if qs.id == quiz_set.id %}（当前）{% endif %}</td>
+            <td class="no">{{ qs.question_count }}</td>
+            <td class="no">{{ qs.segment_confirmed }} / {{ qs.segment_total }}</td>
+            <td>{{ qs.created_at }}</td>
+            <td>
+              <a class="btn" href="{{ url_for('quiz_detail', set_id=qs.id) }}">查看</a>
+              <a class="btn" href="{{ url_for('quiz_csv', set_id=qs.id) }}">下载 CSV</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>

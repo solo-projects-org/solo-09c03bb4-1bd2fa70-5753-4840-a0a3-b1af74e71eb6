@@ -14,6 +14,7 @@ from flask import (
 
 from . import storage
 from .alignment import build_segments, parse_pairs, pending_lines, validate_pairs
+from .quiz import build_quiz
 from .sample_data import sample_payload
 
 
@@ -58,6 +59,7 @@ def create_app(db_path: str | None = None) -> Flask:
             pending1 = [i for i in range(1, n1 + 1) if not covered1[i]]
             pending2 = [i for i in range(1, n2 + 1) if not covered2[i]]
             confirmed_count = sum(1 for s in segments if s["confirmed"])
+            quiz_sets = storage.list_quiz_sets(conn)
 
             return render_template(
                 "index.html",
@@ -70,6 +72,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 confirmed_count=confirmed_count,
                 total_count=len(segments),
                 has_data=(n1 > 0 or n2 > 0),
+                quiz_sets=quiz_sets,
             )
         finally:
             conn.close()
@@ -211,6 +214,130 @@ def create_app(db_path: str | None = None) -> Flask:
             resp = Response(buf.getvalue(), mimetype="text/csv; charset=utf-8")
             resp.headers["Content-Disposition"] = (
                 "attachment; filename=confirmed_segments.csv"
+            )
+            return resp
+        finally:
+            conn.close()
+
+    @app.route("/segments/confirm-all", methods=["POST"])
+    def confirm_all_segments():
+        conn = db()
+        try:
+            cur = conn.execute(
+                "UPDATE segments SET confirmed = 1, "
+                "confirmed_at = COALESCE(confirmed_at, datetime('now')) "
+                "WHERE confirmed = 0"
+            )
+            conn.commit()
+            flash(f"已一次性确认全部 {cur.rowcount} 个待确认段。", "info")
+            return redirect(url_for("index"))
+        finally:
+            conn.close()
+
+    @app.route("/quizzes", methods=["POST"])
+    def create_quiz():
+        """在同一时点快照上配出尽可能多的检索题并持久化为一个新套题。"""
+        conn = db()
+        try:
+            # BEGIN IMMEDIATE 立即取写锁：快照读取与题目写入在同一事务里，
+            # 出题期间其它请求的改稿会等在事务外，保证整套题只用同一时点数据。
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                snapshot = storage.workspace_snapshot(conn)
+                if not snapshot["lines1"] or not snapshot["lines2"]:
+                    conn.rollback()
+                    flash("请先粘贴并保存两侧字幕，再出题。", "error")
+                    return redirect(url_for("index"))
+                if not snapshot["pairs"]:
+                    conn.rollback()
+                    flash("当前对应表为空，没有可出题的已确认片段。", "error")
+                    return redirect(url_for("index"))
+                if not snapshot["segments"]:
+                    conn.rollback()
+                    flash("尚未切出双语段，请先提交对应关系并确认片段。", "error")
+                    return redirect(url_for("index"))
+                if not any(s["confirmed"] for s in snapshot["segments"]):
+                    conn.rollback()
+                    flash("还没有已确认片段；检索题只能从已确认片段出。", "error")
+                    return redirect(url_for("index"))
+
+                result = build_quiz(snapshot)
+                if not result.questions:
+                    conn.rollback()
+                    # 出题失败：不产生新套题，旧套题页面与 CSV 完全不受影响
+                    flash(
+                        "本次未能配出任何题目（可能是相邻段未确认、"
+                        "干扰均被对应表排除等原因），未生成套题，原有套题仍可下载。",
+                        "error",
+                    )
+                    return redirect(url_for("index"))
+
+                set_id = storage.insert_quiz_set(conn, snapshot, result)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+            st = result.stats
+            flash(
+                f"第 {set_id} 套题已生成：共 {st['question_count']} 题；"
+                f"已确认段 {st['segment_confirmed']}/{st['segment_total']}，"
+                f"合格源行 {st['eligible_sources']} 条，"
+                f"因争用干扰未配题 {st['unmatched_sources']} 条。",
+                "info",
+            )
+            return redirect(url_for("quiz_detail", set_id=set_id))
+        finally:
+            conn.close()
+
+    @app.route("/quizzes/<int:set_id>")
+    def quiz_detail(set_id: int):
+        conn = db()
+        try:
+            quiz_set = storage.get_quiz_set(conn, set_id)
+            if quiz_set is None:
+                return Response("套题不存在", status=404, mimetype="text/plain")
+            questions = storage.list_quiz_questions(conn, set_id)
+            quiz_sets = storage.list_quiz_sets(conn)
+            return render_template(
+                "quiz.html",
+                quiz_set=quiz_set,
+                questions=questions,
+                quiz_sets=quiz_sets,
+            )
+        finally:
+            conn.close()
+
+    @app.route("/quizzes/<int:set_id>/export.csv")
+    def quiz_csv(set_id: int):
+        conn = db()
+        try:
+            quiz_set = storage.get_quiz_set(conn, set_id)
+            if quiz_set is None:
+                return Response("套题不存在", status=404, mimetype="text/plain")
+            questions = storage.list_quiz_questions(conn, set_id)
+            buf = io.StringIO()
+            buf.write("﻿")  # UTF-8 BOM，方便 Excel 直接打开
+            writer = csv.writer(buf)
+            writer.writerow(
+                [
+                    "题号", "源句行号(左)", "源句文本", "正例行号(右)",
+                    "正例译文", "干扰行号(右)", "干扰译文",
+                    "源句所属段号", "干扰所属段号",
+                ]
+            )
+            for q in questions:
+                writer.writerow(
+                    [
+                        q["seq"], q["source_l1_no"], q["source_text"],
+                        q["positive_l2_no"], q["positive_text"],
+                        q["distractor_l2_no"], q["distractor_text"],
+                        q["source_seg_no"], q["distractor_seg_no"],
+                    ]
+                )
+            resp = Response(buf.getvalue(), mimetype="text/csv; charset=utf-8")
+            resp.headers["Content-Disposition"] = (
+                f"attachment; filename=quiz_set_{set_id}.csv"
             )
             return resp
         finally:

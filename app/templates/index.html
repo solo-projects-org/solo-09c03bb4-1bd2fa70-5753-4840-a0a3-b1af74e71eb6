@@ -52,11 +52,11 @@
 <body>
 <header>
   <h1>双语字幕分段编校台</h1>
-  <span class="muted" style="color:#adbac7">拆句不同的两份定稿字幕 → 可入库双语片段</span>
+  <span class="muted" style="color:#adbac7">拆句不同的两份定稿字幕 → 可入库双语片段 → 双语检索题</span>
   <span class="spacer"></span>
   <a class="btn" style="color:#fff;border-color:#8b949e" href="{{ url_for('export_csv') }}">下载已确认片段 CSV</a>
   <form class="inline" method="post" action="{{ url_for('reset') }}"
-        onsubmit="return confirm('确定清空全部字幕、对应关系与确认记录吗？');">
+        onsubmit="return confirm('确定清空全部字幕、对应关系、确认记录与历史套题吗？');">
     <button type="submit" class="danger">清空工作区</button>
   </form>
 </header>
@@ -151,6 +151,11 @@
       <span class="tag {{ 'done' if confirmed_count == total_count and total_count > 0 else 'todo' }}">
         已确认 {{ confirmed_count }} / {{ total_count }} 段
       </span>
+      {% if segments and confirmed_count < total_count %}
+      <form class="inline" method="post" action="{{ url_for('confirm_all_segments') }}">
+        <button type="submit">一次性确认全部待确认段</button>
+      </form>
+      {% endif %}
     </h2>
     <div class="card-body">
       {% if segments %}
@@ -185,6 +190,52 @@
         </p>
       {% else %}
         <p class="muted">尚无对应关系或对应关系为空，请先在上方提交行号对应。</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      5. 出双语检索题（只用开始出题那一时点的字幕、对应表与确认状态）
+    </h2>
+    <div class="card-body">
+      <p class="hint">
+        每题从一个已确认片段里取「恰有一条直接对应」的源行，对应译文作正例；
+        干扰译文只能取自前后紧邻且已确认片段的译文行。对应表已按文字配过的
+        （源文, 干扰译文）组合不能作干扰；同文源句最多一题、同文干扰最多用一次，
+        系统在约束下配出最多的题。生成后改稿或再次出题都不影响已保存的套题。
+      </p>
+      <form method="post" action="{{ url_for('create_quiz') }}">
+        <button class="primary" type="submit">按当前状态出一套新题</button>
+      </form>
+      {% if quiz_sets %}
+      <table style="margin-top:14px">
+        <thead>
+          <tr>
+            <th class="no">套题</th><th class="no">题数</th>
+            <th class="no">快照字幕（左/右）</th><th class="no">已确认段</th>
+            <th class="no">合格源行</th><th>生成时间</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for qs in quiz_sets %}
+          <tr>
+            <td class="no">第 {{ qs.id }} 套</td>
+            <td class="no">{{ qs.question_count }}</td>
+            <td class="no">{{ qs.n1 }} / {{ qs.n2 }}</td>
+            <td class="no">{{ qs.segment_confirmed }} / {{ qs.segment_total }}</td>
+            <td class="no">{{ qs.eligible_sources }}</td>
+            <td>{{ qs.created_at }}</td>
+            <td>
+              <a class="btn" href="{{ url_for('quiz_detail', set_id=qs.id) }}">查看题目</a>
+              <a class="btn" href="{{ url_for('quiz_csv', set_id=qs.id) }}">下载 CSV</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted" style="margin-top:12px">还没有套题；确认若干片段后点击上方按钮出题。</p>
       {% endif %}
     </div>
   </section>
